@@ -80,6 +80,20 @@ _Avoid_: health check, upstream guard, monitor
 A fact about the add-on's own running state that no rendered config can express — whether the configured upstreams still answer. The add-on's obligation is to make it *readable* and ends there; consuming it — as a Home Assistant entity, an automation trigger, an alert — belongs to whoever reads it. A Runtime fact is published as a derived state, never as a mirror of an internal variable: a reader that cannot see the add-on log must not be told `healthy` when the truth is *unknown*.
 _Avoid_: metric, telemetry, sensor, status
 
+### Distribution
+
+**Add-on repository**:
+The Git repository operators add to Home Assistant's add-on store by URL (`repository.yaml`) — the only channel through which this add-on reaches an installation. There is no central catalog for third-party add-ons to be listed in.
+_Avoid_: marketplace listing, store entry
+
+**Marketplace**:
+Home Assistant's built-in catalog for community integrations, dashboard cards, themes and templates. It never carries an add-on, so this add-on is not in it; Blocky appears there only as the **Blocky integration**.
+_Avoid_: add-on store, app store, HACS (when meaning the built-in catalog)
+
+**Blocky integration**:
+The Home Assistant integration, in its own repository with its own releases, that turns a Blocky instance into entities. A consumer of what the add-on exposes, never part of the add-on: it speaks to any Blocky instance, and reads the add-on's **Runtime fact** only where the add-on serves it.
+_Avoid_: companion integration, HACS integration, add-on integration
+
 ### Blocking vocabulary
 
 **Denylist** / **Allowlist**:
