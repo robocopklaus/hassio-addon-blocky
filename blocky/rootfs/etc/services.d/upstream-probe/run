@@ -7,8 +7,9 @@
 # total resolver death, since the ADR-0002 core guard sees only that a resolver
 # is PRESENT in the rendered config.
 #
-# It is observability, not validation: it only ever logs. It never aborts the
-# add-on and never restarts Blocky, because an upstream that is down now may
+# It is observability, not validation: it only ever reports — in the log, and
+# as the status document the status endpoint serves (ADR-0013). It never aborts
+# the add-on and never restarts Blocky, because an upstream that is down now may
 # answer a minute later, and DNS for the whole network must not hinge on that.
 # ADR-0012 has the full reasoning and the rejected alternatives; the comments
 # below cover only what is not obvious from the code.
@@ -43,13 +44,26 @@ readonly PROBE_TIMEOUT=30
 readonly WARMUP_INTERVAL=5
 readonly WARMUP_ATTEMPTS=24
 
+# Publish the current state for the status endpoint. A write failure is worth a
+# log line but never worth stopping the probe: the log half of its job does not
+# depend on the document.
+publish_status() {
+    probe_write_status "${PROBE_STATUS_DIR}" ||
+        bashio::log.warning "Could not write the upstream status document to ${PROBE_STATUS_DIR}."
+}
+
 # Custom Config Mode owns the whole Blocky config, including whether there is an
 # HTTP listener at all and on which port. Probing a port we did not render would
 # report the operator's deliberate choice as a failure, so the probe stays out —
 # the same Standard-Mode-only boundary the format-coupled guards keep (ADR-0004),
-# for the same reason: we may only inspect what we generated.
+# for the same reason: we may only inspect what we generated. The status
+# endpoint still runs, though, and answers `disabled`, so the probe writes that
+# once before parking (ADR-0013).
 if bashio::config.true 'custom_config'; then
     bashio::log.info "Upstream resolution probe is disabled in Custom Config Mode."
+    probe_reset
+    probe_disable
+    publish_status
     # s6 restarts a service that exits, so park instead of returning.
     while true; do sleep 86400; done
 fi
@@ -60,6 +74,11 @@ warn_upstreams_failing() {
     bashio::log.warning "Blocky keeps running and starts resolving again on its own as soon as an upstream answers."
 }
 
+# Serve `unknown` from the start, so the endpoint answers during warm-up instead
+# of 404ing until the first probe has run.
+probe_reset
+publish_status
+
 for _ in $(seq "${WARMUP_ATTEMPTS}"); do
     if curl -s -m 5 -o /dev/null "${API_BASE}/api/blocking/status"; then
         break
@@ -67,11 +86,11 @@ for _ in $(seq "${WARMUP_ATTEMPTS}"); do
     sleep "${WARMUP_INTERVAL}"
 done
 
-probe_reset
-
 while true; do
     # Not in a subshell: probe_observe advances the module's state in this shell.
-    probe_observe "$(probe_once "${API_BASE}" "${PROBE_TIMEOUT}")"
+    verdict="$(probe_once "${API_BASE}" "${PROBE_TIMEOUT}")"
+    probe_observe "${verdict}" "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+    publish_status
     case "${PROBE_ACTION}" in
         verified) bashio::log.info "Upstream DNS resolution verified." ;;
         recovered) bashio::log.info "Upstream DNS resolution recovered." ;;

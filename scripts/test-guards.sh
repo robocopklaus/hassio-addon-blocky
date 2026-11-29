@@ -166,8 +166,9 @@ done
 # ---- upstream_probe.sh -----------------------------------------------------
 #
 # The probe module: the classifier that turns one /api/query exchange into a
-# verdict about the UPSTREAMS (never about the add-on), the exchange itself, and
-# the step that turns a run of verdicts into the log's level and actions. It is
+# verdict about the UPSTREAMS (never about the add-on), the exchange itself, the
+# step that turns a run of verdicts into the log's level and actions, and the
+# derived state and document the status endpoint serves (ADR-0013). It is
 # not format-coupled to the rendered config (it reads Blocky's API), but it is
 # coupled to that response shape, so it is pinned here the same way. ADR-0012.
 
@@ -361,6 +362,112 @@ if [ "${PROBE_LAST_VERDICT}" = "inconclusive" ] && [ "${PROBE_LEVEL}" = "unknown
     pass "observe records the last verdict apart from the level"
 else
     bad "observe last verdict ${PROBE_LAST_VERDICT} level ${PROBE_LEVEL}, want inconclusive unknown"
+fi
+
+# probe_derived_state: the Runtime fact the status endpoint publishes (ADR-0013).
+# Derived, never mirrored: wherever the log's level freezes on an inconclusive
+# probe, the published state must say unknown instead. The vocabulary is a
+# compatibility surface — healthy | failing | unknown | disabled — so a change
+# here is a breaking change and bumps the document's version (ADR-0014).
+assert_state() {
+    local desc="$1" verdicts="$2" want="$3" verdict got
+    probe_reset
+    for verdict in ${verdicts}; do
+        probe_observe "${verdict}"
+    done
+    got="$(probe_derived_state)"
+    if [ "${got}" = "${want}" ]; then
+        pass "state ${desc} -> ${got}"
+    else
+        bad "state ${desc} -> ${got}, want ${want}"
+    fi
+}
+
+assert_state "before the first probe" "" unknown
+assert_state "after a resolve" "resolved" healthy
+assert_state "after the failure threshold" "failed failed" failing
+assert_state "after recovery" "failed failed resolved" healthy
+# The whole point of deriving: the log's level freezes on inconclusive, the
+# published state does not. Blocky not answering must never read as healthy.
+assert_state "inconclusive while healthy" "resolved inconclusive" unknown
+assert_state "inconclusive while failing" "failed failed inconclusive" unknown
+assert_state "only inconclusive" "inconclusive" unknown
+# One failed probe is not yet an outage — the same debounce the log keeps, so a
+# single dropped packet cannot flip an automation.
+assert_state "one failure after healthy" "resolved failed" healthy
+assert_state "one failure from nothing" "failed" unknown
+
+# Custom Config Mode: the probe stays out (ADR-0004), but the endpoint still
+# answers, so "you chose Custom Config Mode" never looks like "the add-on is
+# stopped". disabled wins over anything the probe state says.
+probe_reset
+probe_disable
+if [ "$(probe_derived_state)" = "disabled" ]; then
+    pass "state in Custom Config Mode -> disabled"
+else
+    bad "state in Custom Config Mode -> $(probe_derived_state), want disabled"
+fi
+probe_reset
+if [ "$(probe_derived_state)" = "unknown" ]; then
+    pass "state after reset leaves Custom Config Mode"
+else
+    bad "state after reset -> $(probe_derived_state), want unknown"
+fi
+
+# probe_status_json: the document the endpoint serves. Field names, the state
+# vocabulary and version are a compatibility surface (ADR-0013, ADR-0014), so
+# the expected documents are literals: renaming or removing a field, or changing
+# the vocabulary, must fail here — and then bump PROBE_STATUS_VERSION.
+assert_document() {
+    local desc="$1" want="$2" got
+    got="$(probe_status_json)"
+    if [ "${got}" = "${want}" ]; then
+        pass "document ${desc}"
+    else
+        bad "document ${desc}: ${got}, want ${want}"
+    fi
+}
+
+probe_reset
+assert_document "before the first probe" \
+    '{"version":1,"state":"unknown","mode":"standard","last_probe":null,"last_probe_at":null}'
+probe_observe resolved 2026-11-29T10:00:00Z
+assert_document "after a resolve" \
+    '{"version":1,"state":"healthy","mode":"standard","last_probe":"resolved","last_probe_at":"2026-11-29T10:00:00Z"}'
+# The raw outcome rides alongside the derived state for debugging: here the log's
+# level is still healthy, the state is unknown, and last_probe says why.
+probe_observe inconclusive 2026-11-29T10:05:00Z
+assert_document "after an inconclusive probe" \
+    '{"version":1,"state":"unknown","mode":"standard","last_probe":"inconclusive","last_probe_at":"2026-11-29T10:05:00Z"}'
+probe_observe failed 2026-11-29T10:10:00Z
+probe_observe failed 2026-11-29T10:15:00Z
+assert_document "after the failure threshold" \
+    '{"version":1,"state":"failing","mode":"standard","last_probe":"failed","last_probe_at":"2026-11-29T10:15:00Z"}'
+probe_reset
+probe_disable
+assert_document "in Custom Config Mode" \
+    '{"version":1,"state":"disabled","mode":"custom_config","last_probe":null,"last_probe_at":null}'
+
+# probe_write_status <dir>: what the service loop calls every cycle. It writes
+# the document as <dir>/status.json, creating <dir> if the listener has not, and
+# replaces it whole each time (temp file + mv), so a reader never sees a torn
+# document and no half-written temp file is left beside it.
+status_dir="${tmp}/status"
+probe_reset
+probe_write_status "${status_dir}"
+probe_observe resolved 2026-11-29T10:00:00Z
+probe_write_status "${status_dir}"
+want_doc='{"version":1,"state":"healthy","mode":"standard","last_probe":"resolved","last_probe_at":"2026-11-29T10:00:00Z"}'
+if [ "$(cat "${status_dir}/status.json" 2>/dev/null)" = "${want_doc}" ]; then
+    pass "write_status replaces status.json with the current document"
+else
+    bad "write_status wrote '$(cat "${status_dir}/status.json" 2>/dev/null)', want ${want_doc}"
+fi
+leftovers="$(find "${status_dir}" -type f ! -name status.json)"
+if [ -z "${leftovers}" ]; then
+    pass "write_status leaves no temp files behind"
+else
+    bad "write_status left: ${leftovers}"
 fi
 
 if [ "${fail}" -eq 0 ]; then
