@@ -467,7 +467,7 @@ The add-on serves the [upstream resolution probe](#upstream-resolution-probe)'s 
 
 | Field | Values | Meaning |
 |-------|--------|---------|
-| `version` | `1` | The document's format version. It goes up only when a field is renamed or removed or `state` gains a new value. New fields can appear without it changing. |
+| `version` | `1` | The document's format version. It goes up when a field is renamed or removed, or when the set of `state` values changes. New fields can appear without it changing. |
 | `state` | `healthy`, `failing`, `unknown`, `disabled` | Whether the upstream resolvers in the `default` group answer. **Automate on this field.** |
 | `mode` | `standard`, `custom_config` | The configuration mode the add-on runs in. |
 | `last_probe` | `resolved`, `failed`, `inconclusive`, `null` | The raw result of the most recent probe, for debugging. `null` before the first probe. |
@@ -475,9 +475,9 @@ The add-on serves the [upstream resolution probe](#upstream-resolution-probe)'s 
 
 What each `state` means:
 
-- **`healthy`** — the most recent probe got an answer from an upstream resolver.
-- **`failing`** — two or more probes in a row got no answer from any upstream resolver. This is the same point at which the log warns. A single failed probe does not change the state, so one lost packet does not trigger your automations.
-- **`unknown`** — no probe has finished yet since the add-on started, or Blocky itself did not answer the most recent probe. Blocky might be starting, stopped or broken, so nothing can be said about the upstreams. Blocky's own log entries tell you why.
+- **`healthy`** — an upstream resolver answered the most recent probe, or the probe before it with only one failed probe since. A single failed probe doesn't change `healthy`, so one lost packet doesn't trigger your automations.
+- **`failing`** — at least two probes in a row got no answer from any upstream resolver. The log warns at the same point.
+- **`unknown`** — nothing can be said about the upstreams right now. Either no probe has finished since the add-on started, or Blocky itself didn't answer the most recent probe (it might be starting, stopped or broken; its own log entries say why). A single failed probe right after that stays `unknown`, until a second one confirms `failing` or an answer confirms `healthy`.
 - **`disabled`** — the add-on runs in [Custom Config Mode](#custom-config-mode), where the probe does not run. The endpoint still answers, so this is distinguishable from a stopped add-on.
 
 When the add-on is stopped, nothing answers on the port at all, and a `rest` sensor reads `unavailable`.

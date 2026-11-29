@@ -88,8 +88,9 @@ done
 
 while true; do
     # Not in a subshell: probe_observe advances the module's state in this shell.
-    verdict="$(probe_once "${API_BASE}" "${PROBE_TIMEOUT}")"
-    probe_observe "${verdict}" "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+    # Substitutions expand left to right, so the timestamp is taken after the
+    # probe has finished.
+    probe_observe "$(probe_once "${API_BASE}" "${PROBE_TIMEOUT}")" "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
     publish_status
     case "${PROBE_ACTION}" in
         verified) bashio::log.info "Upstream DNS resolution verified." ;;

@@ -396,6 +396,15 @@ assert_state "only inconclusive" "inconclusive" unknown
 # single dropped packet cannot flip an automation.
 assert_state "one failure after healthy" "resolved failed" healthy
 assert_state "one failure from nothing" "failed" unknown
+# The debounce holds the PREVIOUS PUBLISHED state, never the log's frozen level:
+# a resolve or an outage from before an inconclusive stretch is not evidence
+# about now, so one failure after it reads unknown until the threshold confirms.
+assert_state "one failure after an inconclusive stretch that followed a resolve" \
+    "resolved inconclusive inconclusive failed" unknown
+assert_state "one failure after an inconclusive stretch that followed an outage" \
+    "failed failed inconclusive failed" unknown
+assert_state "the threshold confirms again after an inconclusive stretch" \
+    "failed failed inconclusive failed failed" failing
 
 # Custom Config Mode: the probe stays out (ADR-0004), but the endpoint still
 # answers, so "you chose Custom Config Mode" never looks like "the add-on is
@@ -454,9 +463,13 @@ assert_document "in Custom Config Mode" \
 # document and no half-written temp file is left beside it.
 status_dir="${tmp}/status"
 probe_reset
-probe_write_status "${status_dir}"
-probe_observe resolved 2026-11-29T10:00:00Z
-probe_write_status "${status_dir}"
+if probe_write_status "${status_dir}" &&
+    probe_observe resolved 2026-11-29T10:00:00Z &&
+    probe_write_status "${status_dir}"; then
+    pass "write_status succeeds, and again over its own document"
+else
+    bad "write_status failed on a writable directory"
+fi
 want_doc='{"version":1,"state":"healthy","mode":"standard","last_probe":"resolved","last_probe_at":"2026-11-29T10:00:00Z"}'
 if [ "$(cat "${status_dir}/status.json" 2>/dev/null)" = "${want_doc}" ]; then
     pass "write_status replaces status.json with the current document"
@@ -468,6 +481,14 @@ if [ -z "${leftovers}" ]; then
     pass "write_status leaves no temp files behind"
 else
     bad "write_status left: ${leftovers}"
+fi
+# A directory it cannot create must come back as a failure, so the service can
+# log it, never as a silent success.
+: >"${tmp}/not-a-dir"
+if probe_write_status "${tmp}/not-a-dir/status" 2>/dev/null; then
+    bad "write_status reported success for an unusable directory"
+else
+    pass "write_status fails for an unusable directory"
 fi
 
 if [ "${fail}" -eq 0 ]; then
