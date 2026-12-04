@@ -340,7 +340,49 @@ custom_dns:
 
 ### Home Assistant Automation Example
 
-Control blocking via API from Home Assistant automations:
+The add-on gives Home Assistant two things to work with: an **observe** side, the [upstream status endpoint](#upstream-status-endpoint) on port `4001`, and a **control** side, Blocky's own [HTTP API](#http-api-reference) on port `4000`. Both recipes use `http://localhost:…`, which works because Home Assistant runs on the host network.
+
+#### Observe: upstream reachability
+
+One `rest` sensor reports whether your upstream resolvers still answer, with the details as attributes:
+
+```yaml
+# configuration.yaml
+rest:
+  - resource: "http://localhost:4001/status.json"
+    scan_interval: 60
+    sensor:
+      - name: "Blocky upstream reachability"
+        unique_id: blocky_upstream_reachability
+        value_template: "{{ value_json.state }}"
+        json_attributes:
+          - version
+          - mode
+          - last_probe
+          - last_probe_at
+```
+
+The sensor reads `healthy`, `failing`, `unknown` or `disabled` (see [the states](#upstream-status-endpoint)), and goes `unavailable` when the add-on is stopped. It is about your **upstream resolvers**, not about DNS as a whole: if Blocky itself stops answering, it reads `unknown`, not `failing`. Name it accordingly. Once an automation uses it, renaming it means editing that automation.
+
+Notify when the upstreams have been failing for a while:
+
+```yaml
+# automation.yaml
+- alias: "Blocky upstreams failing"
+  trigger:
+    platform: state
+    entity_id: sensor.blocky_upstream_reachability
+    to: "failing"
+    for: "00:10:00"
+  action:
+    - service: notify.notify
+      data:
+        message: "Blocky can't reach any upstream DNS resolver."
+```
+
+#### Control: blocking
+
+Control blocking via Blocky's API from Home Assistant automations:
 
 ```yaml
 # automation.yaml
@@ -401,6 +443,8 @@ Access API at `http://[HOST]:4000/api/`
 | `/query` | GET | `query`, `type` | Test DNS resolution for domain |
 | `/lists/refresh` | POST | - | Reload blocklists from sources |
 
+Blocking status lives here, on Blocky's own API (`/blocking/status`). The [upstream status endpoint](#upstream-status-endpoint) does not repeat it.
+
 **Examples:**
 ```bash
 # Check status
@@ -412,6 +456,33 @@ curl "http://homeassistant.local:4000/api/blocking/disable?duration=5m"
 # Test resolution
 curl "http://homeassistant.local:4000/api/query?query=example.com&type=A"
 ```
+
+## Upstream Status Endpoint
+
+The add-on serves the [upstream resolution probe](#upstream-resolution-probe)'s verdict as a small JSON document at `http://[HOST]:4001/status.json`, so Home Assistant can read it (see the [`rest` sensor recipe](#observe-upstream-reachability)):
+
+```json
+{"version":1,"state":"healthy","mode":"standard","last_probe":"resolved","last_probe_at":"2026-11-29T10:00:00Z"}
+```
+
+| Field | Values | Meaning |
+|-------|--------|---------|
+| `version` | `1` | The document's format version. It goes up when a field is renamed or removed, or when the set of `state` values changes. New fields can appear without it changing. |
+| `state` | `healthy`, `failing`, `unknown`, `disabled` | Whether the upstream resolvers in the `default` group answer. **Automate on this field.** |
+| `mode` | `standard`, `custom_config` | The configuration mode the add-on runs in. |
+| `last_probe` | `resolved`, `failed`, `inconclusive`, `null` | The raw result of the most recent probe, for debugging. `null` before the first probe. |
+| `last_probe_at` | ISO 8601 UTC timestamp, `null` | When that probe ran. Probes run every 5 minutes. |
+
+What each `state` means:
+
+- **`healthy`** — an upstream resolver answered the most recent probe, or the probe before it with only one failed probe since. A single failed probe doesn't change `healthy`, so one lost packet doesn't trigger your automations.
+- **`failing`** — at least two probes in a row got no answer from any upstream resolver. The log warns at the same point.
+- **`unknown`** — nothing can be said about the upstreams right now. Either no probe has finished since the add-on started, or Blocky itself didn't answer the most recent probe (it might be starting, stopped or broken; its own log entries say why). A single failed probe right after that stays `unknown`, until a second one confirms `failing` or an answer confirms `healthy`.
+- **`disabled`** — the add-on runs in [Custom Config Mode](#custom-config-mode), where the probe does not run. The endpoint still answers, so this is distinguishable from a stopped add-on.
+
+When the add-on is stopped, nothing answers on the port at all, and a `rest` sensor reads `unavailable`.
+
+> **Security note:** the endpoint is unauthenticated, like Blocky's API on port 4000, but strictly read-only: it serves this one document and accepts no other requests. It is still another listener on your LAN. If you don't want it, open the add-on's **Network** settings and clear the `4001/tcp` port (set it to null). The endpoint is then unreachable from your network, and you go without the sensor.
 
 ## Performance Tuning
 
@@ -448,6 +519,7 @@ The add-on currently runs as root inside the HA add-on sandbox because DNS binds
 - Prefer strict network boundaries (LAN-only access)
 - Keep host and add-on updated
 - Avoid exposing DNS/API ports to untrusted networks
+- The read-only [upstream status endpoint](#upstream-status-endpoint) on port 4001 can be disabled in the add-on's **Network** settings if you don't use it
 
 ### DNS Amplification Prevention
 
@@ -523,7 +595,8 @@ Worth knowing:
 
 - The probe queries a random name ending in `.blocky-addon-probe`, which does not exist and is answered `NXDOMAIN` by the DNS root servers. It has to be a fresh name each time, or Blocky's cache would answer it and prove nothing. If you use query logging, these entries are the probe — one per 5 minutes.
 - A probe waits up to 30 seconds for its answer, so an upstream that silently drops queries instead of refusing them counts as failing rather than being waited on forever. Raising `timeout` under **Upstream DNS Servers** beyond 30 seconds does not extend this — no client on your network would wait that long for a lookup either.
-- The probe runs in Standard Mode only. In [Custom Config Mode](#custom-config-mode) you decide whether Blocky has an HTTP API and on which port, so the add-on does not assume one is there; it logs that the probe is disabled and stays out of the way.
+- The probe's current state, not only its warnings, can be read at the [upstream status endpoint](#upstream-status-endpoint), for example as a Home Assistant sensor.
+- The probe runs in Standard Mode only. In [Custom Config Mode](#custom-config-mode) you decide whether Blocky has an HTTP API and on which port, so the add-on does not assume one is there; it logs that the probe is disabled and stays out of the way, and the status endpoint answers `disabled`.
 
 ### Blocklist source freshness
 
