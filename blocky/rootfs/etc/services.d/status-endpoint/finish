@@ -1,0 +1,20 @@
+#!/usr/bin/with-contenv bashio
+# ==============================================================================
+# Handle status endpoint shutdown
+#
+# Same policy as services.d/upstream-probe/finish, for the same reason: this is
+# a reporter, and a reporter must never take DNS down with it. s6 restarts the
+# service; the sleep throttles a permanent failure (port taken, binary missing)
+# to one log line a minute instead of a spin.
+# ==============================================================================
+
+declare APP_EXIT_CODE=${1}
+
+if [[ "${APP_EXIT_CODE}" -eq 0 ]] || [[ "${APP_EXIT_CODE}" -gt 256 ]]; then
+    # Clean exit or signal-derived (256 + signal): the add-on is shutting down.
+    exit 0
+fi
+
+bashio::log.warning "Status endpoint exited unexpectedly (exit code ${APP_EXIT_CODE}); retrying in 60s."
+bashio::log.warning "DNS resolution is unaffected — only the upstream status endpoint is."
+sleep 60

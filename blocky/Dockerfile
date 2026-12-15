@@ -34,9 +34,11 @@ RUN \
     && chmod +x /usr/bin/tempio
 
 # Install dependencies
+# darkhttpd serves the read-only status endpoint (ADR-0013)
 RUN apk add --no-cache \
     ca-certificates \
     curl \
+    darkhttpd \
     tzdata
 
 # Download Blocky binary based on architecture

@@ -71,7 +71,7 @@ A feature DNS resolution survives without (e.g. `https`/DoH, `prometheus`, `redi
 _Avoid_: optional feature, secondary feature
 
 **Probe** (see ADR-0012):
-The running check that the configured upstreams still *answer* — a periodic query through Blocky's `/api/query`, reported in the log and nowhere else. Distinct from a Guard in both layer and authority: a guard reads the rendered config before start and may abort, a probe observes the live system afterwards and may only report. Reachability is observed, never enforced. What the probe has told the log — its *level* — freezes when a probe is inconclusive, because the log is read next to Blocky's own errors; that level is therefore not a Runtime fact and must never be published as one.
+The running check that the configured upstreams still *answer* — a periodic query through Blocky's `/api/query`, reported in the log and, as a derived state, on the **Status endpoint**. Distinct from a Guard in both layer and authority: a guard reads the rendered config before start and may abort, a probe observes the live system afterwards and may only report. Reachability is observed, never enforced. What the probe has told the log — its *level* — freezes when a probe is inconclusive, because the log is read next to Blocky's own errors; that level is therefore not a Runtime fact and must never be published as one.
 _Avoid_: health check, upstream guard, monitor
 
 ### Runtime surface (see ADR-0013)
@@ -79,6 +79,10 @@ _Avoid_: health check, upstream guard, monitor
 **Runtime fact**:
 A fact about the add-on's own running state that no rendered config can express — whether the configured upstreams still answer. The add-on's obligation is to make it *readable* and ends there; consuming it — as a Home Assistant entity, an automation trigger, an alert — belongs to whoever reads it. A Runtime fact is published as a derived state, never as a mirror of an internal variable: a reader that cannot see the add-on log must not be told `healthy` when the truth is *unknown*.
 _Avoid_: metric, telemetry, sensor, status
+
+**Status endpoint**:
+The add-on's read-only HTTP listener (container port `4001`) that serves the Runtime fact as one JSON document, `status.json`, which the probe rewrites atomically every cycle. Runs in both configuration modes and answers `disabled` in Custom Config Mode. Its field names, `state` vocabulary (`healthy` / `failing` / `unknown` / `disabled`) and integer `version` are a compatibility surface (ADR-0013, ADR-0014).
+_Avoid_: health endpoint, status API, sensor endpoint
 
 ### Distribution
 

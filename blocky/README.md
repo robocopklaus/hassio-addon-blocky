@@ -108,6 +108,10 @@ Blocky exposes an HTTP API on port 4000 (internal to Home Assistant):
 - **Enable blocking:** `http://homeassistant.local:4000/api/blocking/enable`
 - **Query specific domain:** `http://homeassistant.local:4000/api/query?query=example.com`
 
+### Upstream Status
+
+Whether your upstream resolvers still answer is served read-only at `http://homeassistant.local:4001/status.json`, ready for a Home Assistant `rest` sensor. See the add-on documentation for the recipe, and for how to turn the port off if you don't use it.
+
 ### Prometheus Metrics
 
 Access Prometheus metrics at: `http://homeassistant.local:4000/metrics`

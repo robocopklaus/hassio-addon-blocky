@@ -4,6 +4,12 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [5.5.0]
+
+### Added
+
+- **Upstream status endpoint**: whether your upstream resolvers still answer is now readable at `http://[HOST]:4001/status.json`, so a Home Assistant `rest` sensor can show it and automations can react to it. The upstream resolution probe previously reported this only as log lines. The documentation has a ready-made sensor recipe next to the existing blocking-control one. The state reads `unknown` rather than `healthy` when Blocky itself isn't answering, and `disabled` in Custom Config Mode. The endpoint is read-only. If you don't want another listener on your network, set the new `4001/tcp` port to null in the add-on's Network settings (#334)
+
 ## [5.4.0] - 2026-11-27
 
 ### Added

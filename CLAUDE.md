@@ -61,7 +61,10 @@ blocky/rootfs/etc/services.d/blocky/finish  — handles crashes, prevents restar
 Blocky binary (DNS on :53, HTTP API on :4000)
         ↓
 blocky/rootfs/etc/services.d/upstream-probe/run — Probe: queries through /api/query,
-                                                  logs upstream reachability, never enforces (ADR-0012)
+                                                  logs upstream reachability, never enforces (ADR-0012),
+                                                  writes the derived state to /run/blocky-status/status.json
+blocky/rootfs/etc/services.d/status-endpoint/run — darkhttpd serves that one document read-only
+                                                  on :4001, in both modes (ADR-0013, ADR-0014)
 ```
 
 Format-coupled guard functions live in `blocky/rootfs/usr/lib/blocky/guards.sh`, the Probe's logic in `usr/lib/blocky/upstream_probe.sh`; both are pinned by `scripts/test-guards.sh`.

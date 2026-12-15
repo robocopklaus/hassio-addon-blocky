@@ -1,0 +1,24 @@
+#!/usr/bin/with-contenv bashio
+# ==============================================================================
+# Status endpoint
+#
+# Serves the upstream-reachability Runtime fact, read-only, as the one JSON
+# document the probe writes into PROBE_STATUS_DIR (ADR-0013). darkhttpd is a
+# static file server and nothing else: no config file, no request log in the
+# add-on log, no directory listing, and the probe's temp files (dotfiles)
+# hidden. It runs in both configuration modes — it parses nothing, so the
+# Standard-Mode-only boundary of ADR-0004 does not reach it, and in Custom
+# Config Mode the document says `disabled`.
+# ==============================================================================
+
+# shellcheck source=/dev/null
+source /usr/lib/blocky/upstream_probe.sh
+
+# The container port, fixed by config.yaml (`4001/tcp`). It must stay fixed:
+# the operator may null the published host port, and a consumer on the
+# Supervisor network still reaches the add-on on this one (ADR-0014).
+readonly STATUS_PORT=4001
+
+mkdir -p "${PROBE_STATUS_DIR}"
+exec darkhttpd "${PROBE_STATUS_DIR}" --port "${STATUS_PORT}" \
+    --no-listing --hide-dotfiles --no-server-id --log /dev/null

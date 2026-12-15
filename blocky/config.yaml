@@ -14,12 +14,14 @@ ports:
   53/tcp: 53
   53/udp: 53
   4000/tcp: 4000
+  4001/tcp: 4001
   443/tcp: null
   443/udp: null
 ports_description:
   53/tcp: DNS TCP port
   53/udp: DNS UDP port
   4000/tcp: HTTP API and metrics port
+  4001/tcp: Read-only upstream status endpoint (set to null to disable)
   443/tcp: HTTPS API and DNS-over-HTTPS port
   443/udp: DNS-over-HTTPS over HTTP/3 port
 map:

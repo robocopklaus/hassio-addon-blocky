@@ -92,7 +92,7 @@ Key differences from the stable addon:
 - **Local builds** — HA builds the Docker image locally from the Dockerfile (no pre-built GHCR images)
 - **Auto-versioned** — version is set to `dev-<commit SHA>` on each push
 - **CI-managed** — do not edit `blocky-dev/` manually; changes are overwritten by the `Deploy Dev` workflow
-- **Same ports** — uses the same default ports (53, 4000) as stable; only one addon can run at a time
+- **Same ports** — uses the same default ports (53, 4000, 4001) as stable; only one addon can run at a time
 
 To use it, add this repository to your HA instance — both "Blocky" and "Blocky (Dev)" will appear in the add-on store.
 

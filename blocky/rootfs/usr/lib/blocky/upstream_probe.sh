@@ -7,12 +7,15 @@
 # one that is dead (ADR-0002). See ADR-0012 for why this reports rather than
 # enforces, and for the options that were rejected.
 #
-# The service loop crosses three functions: probe_once makes one exchange and
-# returns a verdict, probe_observe folds that verdict into the probe's level and
-# says what to log, and probe_reset starts over. Everything else here is behind
-# them. None of it logs or needs bashio, and the only outside dependency is
-# curl, which a test can shadow with a shell function — so scripts/test-guards.sh
-# runs the exact code the service runs, without a container or an upstream.
+# The service loop crosses a handful of functions: probe_once makes one exchange
+# and returns a verdict, probe_observe folds that verdict into the probe's level
+# and says what to log, probe_reset starts over (probe_disable for Custom Config
+# Mode), and probe_write_status publishes the derived state as the status
+# document (ADR-0013). Everything else here is behind them. None of it logs or
+# needs bashio; the outside dependencies are curl, which a test can shadow with
+# a shell function, and plain file writes into a directory the caller names — so
+# scripts/test-guards.sh runs the exact code the service runs, without a
+# container or an upstream.
 # ==============================================================================
 
 # The suffix of every probe query. A nonexistent TLD, so the query is answered
@@ -187,24 +190,49 @@ readonly PROBE_REWARN_AFTER_FAILED_PROBES=12
 #                        Runtime fact: a reader without the log must be given a
 #                        state derived from PROBE_LAST_VERDICT too (ADR-0013).
 #   PROBE_LAST_VERDICT   the most recent verdict, or empty before the first
+#   PROBE_PREVIOUS_VERDICT  the one before it, or empty
+#   PROBE_LAST_AT        when it was observed (the caller's UTC timestamp), or
+#                        empty before the first
 #   PROBE_ACTION         what the latest verdict calls for in the log:
 #                        verified | recovered | warn | none
+#   PROBE_MODE           standard | custom_config — the configuration mode the
+#                        published document reports (see probe_disable)
 #
 # PROBE_CONSECUTIVE_FAILURES and PROBE_FAILED_SINCE_WARNING are its counters.
-# The state is read by the caller, never in this file, hence the SC2034 opt-outs.
+# The service loop reads PROBE_ACTION; the rest is read by probe_derived_state
+# and probe_status_json below. ShellCheck cannot see either across functions
+# and files, hence the SC2034 opt-outs.
 # shellcheck disable=SC2034
 probe_reset() {
     PROBE_LEVEL=unknown
     PROBE_LAST_VERDICT=""
+    PROBE_PREVIOUS_VERDICT=""
+    PROBE_LAST_AT=""
     PROBE_ACTION=none
+    PROBE_MODE=standard
     PROBE_CONSECUTIVE_FAILURES=0
     PROBE_FAILED_SINCE_WARNING=0
 }
 
-# probe_observe <verdict>: fold one verdict from probe_once into the state above.
+# probe_disable: mark the probe as deliberately off, for Custom Config Mode.
+#
+# The probe may only inspect what we rendered (ADR-0004), so it does not run
+# there — but the status endpoint does, and answers `disabled` rather than going
+# quiet, so "you chose Custom Config Mode" never reads like "the add-on is
+# stopped" (ADR-0013).
+# shellcheck disable=SC2034
+probe_disable() {
+    PROBE_MODE=custom_config
+}
+
+# probe_observe <verdict> [<timestamp>]: fold one verdict from probe_once into
+# the state above. The timestamp is passed in rather than read from the clock so
+# the tests pin exact documents; the service passes the current UTC time.
 # shellcheck disable=SC2034
 probe_observe() {
+    PROBE_PREVIOUS_VERDICT="${PROBE_LAST_VERDICT}"
     PROBE_LAST_VERDICT="$1"
+    PROBE_LAST_AT="${2:-}"
     PROBE_ACTION=none
 
     case "$1" in
@@ -240,4 +268,105 @@ probe_observe() {
             PROBE_CONSECUTIVE_FAILURES=0
             ;;
     esac
+}
+
+# probe_derived_state -> healthy | failing | unknown | disabled
+#
+# The Runtime fact the status endpoint publishes (ADR-0013): upstream
+# reachability for the default group, as a state a reader WITHOUT the log can
+# trust. Derived from the verdicts, never mirrored from PROBE_LEVEL: the level
+# freezes on an inconclusive probe because the log sits next to Blocky's own
+# errors, but a machine reader sees only this document, and a frozen `healthy`
+# would tell it DNS is fine while Blocky is not answering at all. So:
+#
+#   resolved                        healthy
+#   failed, threshold reached       failing  (the same point the log warns)
+#   failed, below the threshold     the state the previous verdict published:
+#                                   healthy after a resolve, else unknown — so
+#                                   one dropped packet cannot flip an
+#                                   automation, and a resolve from before an
+#                                   inconclusive stretch is never vouched for
+#   inconclusive, or no probe yet   unknown
+#
+# The vocabulary is a compatibility surface: changing it bumps
+# PROBE_STATUS_VERSION (ADR-0014).
+probe_derived_state() {
+    if [ "${PROBE_MODE}" = "custom_config" ]; then
+        echo disabled
+        return
+    fi
+    case "${PROBE_LAST_VERDICT}" in
+        resolved) echo healthy ;;
+        failed)
+            if [ "${PROBE_CONSECUTIVE_FAILURES}" -ge "${PROBE_FAILURE_THRESHOLD}" ]; then
+                echo failing
+            elif [ "${PROBE_PREVIOUS_VERDICT}" = "resolved" ]; then
+                echo healthy
+            else
+                echo unknown
+            fi
+            ;;
+        *) echo unknown ;;
+    esac
+}
+
+# The status document's contract version (ADR-0014). Adding a field is not a
+# break — consumers ignore fields they do not know. Renaming or removing a
+# field, or changing the probe_derived_state vocabulary, increments it.
+readonly PROBE_STATUS_VERSION=1
+
+# A JSON string, or null for empty. Every value printed here comes from a fixed
+# vocabulary or a timestamp the service formats, so there is nothing to escape.
+_probe_json_string() {
+    if [ -n "$1" ]; then
+        printf '"%s"' "$1"
+    else
+        printf 'null'
+    fi
+}
+
+# probe_status_json: print the status document, one line.
+#
+#   version        PROBE_STATUS_VERSION
+#   state          probe_derived_state — the field to automate on
+#   mode           standard | custom_config
+#   last_probe     the raw last verdict (resolved | failed | inconclusive), or
+#                  null before the first; for debugging, never for automating
+#   last_probe_at  when that probe ran, ISO 8601 UTC, or null before the first
+probe_status_json() {
+    printf '{"version":%s,"state":%s,"mode":%s,"last_probe":%s,"last_probe_at":%s}\n' \
+        "${PROBE_STATUS_VERSION}" \
+        "$(_probe_json_string "$(probe_derived_state)")" \
+        "$(_probe_json_string "${PROBE_MODE}")" \
+        "$(_probe_json_string "${PROBE_LAST_VERDICT}")" \
+        "$(_probe_json_string "${PROBE_LAST_AT}")"
+}
+
+# Where the service loop writes the document, and the one directory the status
+# endpoint (etc/services.d/status-endpoint/run) serves. /run is tmpfs: the
+# document describes this run of the add-on and must not outlive it. The
+# directory is read by the two services, never in this file.
+# shellcheck disable=SC2034
+readonly PROBE_STATUS_DIR="/run/blocky-status"
+readonly PROBE_STATUS_FILE="status.json"
+
+# probe_write_status <dir>: write the status document to <dir>/status.json.
+#
+# Atomic: the document goes to a temp file in the same directory and is renamed
+# over the old one, so the listener serves either the previous document or the
+# new one, never a torn read. The temp file is a dotfile, which the listener
+# is told to hide. Returns non-zero, and leaves the previous document in place,
+# if any step fails.
+probe_write_status() {
+    local dir="$1" tmp_file
+    mkdir -p "${dir}" || return 1
+    tmp_file="$(mktemp "${dir}/.${PROBE_STATUS_FILE}.XXXXXX")" || return 1
+    # mktemp creates 0600; the listener may drop privileges one day.
+    if probe_status_json >"${tmp_file}" &&
+        chmod 0644 "${tmp_file}" &&
+        mv -f "${tmp_file}" "${dir}/${PROBE_STATUS_FILE}"; then
+        return 0
+    fi
+    rm -f "${tmp_file}"
+    return 1
 }
